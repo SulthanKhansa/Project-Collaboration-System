@@ -5,6 +5,7 @@ Backend untuk aplikasi kolaborasi proyek. Dibangun dengan **NestJS + TypeORM + P
 ## Fitur
 
 - CRUD proyek.
+- Membuat proyek sekaligus owner dan anggota awal dalam satu transaksi database (atomic: semua berhasil atau semua dibatalkan).
 - CRUD anggota.
 - Menambahkan anggota ke proyek, menampilkan daftar anggota proyek, mengubah role, dan mengeluarkan anggota.
 - CRUD tugas dalam proyek (termasuk filter berdasarkan status dan assignee).
@@ -41,10 +42,9 @@ Dari root folder proyek:
 docker compose up -d
 ```
 
-Lalu jalankan API:
+Lalu jalankan API (dari root folder proyek):
 
 ```bash
-cd backend
 npm install
 npm run start:dev
 ```
@@ -59,9 +59,9 @@ username: project_collab
 password: project_collab
 ```
 
-> Port `5434` dan `3001` dipakai agar tidak bentrok dengan PostgreSQL/API lain yang mungkin sudah berjalan di port `5432`/`3000`. Ubah `docker-compose.yml` dan `backend/.env` jika ingin memakai port lain.
+> Port `5434` dan `3001` dipakai agar tidak bentrok dengan PostgreSQL/API lain yang mungkin sudah berjalan di port `5432`/`3000`. Ubah `docker-compose.yml` dan `.env` jika ingin memakai port lain.
 
-Konfigurasi aplikasi ada di `backend/.env`. Salin dari `backend/.env.example` bila file `.env` belum ada.
+Konfigurasi aplikasi ada di `.env`. Salin dari `.env.example` bila file `.env` belum ada.
 
 ### Menghentikan
 
@@ -78,7 +78,7 @@ docker compose down -v
 ## Struktur singkat
 
 ```text
-backend/src/
+src/
 ├─ common/enums/        # enum status, role, prioritas
 ├─ projects/            # proyek + keanggotaan proyek
 ├─ members/             # anggota
@@ -111,11 +111,22 @@ Body `POST /projects`:
   "description": "Redesign company website",
   "status": "ACTIVE",
   "startDate": "2026-11-01",
-  "endDate": "2026-12-31"
+  "endDate": "2026-12-31",
+  "ownerId": "UUID_MEMBER",
+  "members": [
+    { "memberId": "UUID_MEMBER_2", "role": "MANAGER" },
+    { "memberId": "UUID_MEMBER_3" }
+  ]
 }
 ```
 
 `status`: `ACTIVE` | `COMPLETED` | `ARCHIVED`. Tanggal memakai format `YYYY-MM-DD`.
+
+`ownerId` dan `members` opsional. Proyek, baris `project_members` untuk owner, dan anggota awal disimpan dalam **satu transaksi database**. Jika salah satu `memberId` tidak ditemukan, `ownerId` juga muncul di `members`, atau ada `memberId` duplikat, seluruh operasi dibatalkan dan proyek tidak terbentuk.
+
+- `ownerId` otomatis terdaftar dengan role `OWNER`.
+- `members[].role` default `MEMBER`.
+- Respons `201` berisi proyek beserta relasi `projectMembers` (termasuk data `member`).
 
 ### Anggota
 
@@ -239,15 +250,15 @@ curl -X POST http://localhost:3001/members \
   -H "Content-Type: application/json" \
   -d "{\"name\":\"Budi\",\"email\":\"budi@example.com\",\"jobTitle\":\"Developer\"}"
 
-# 2. Buat proyek
+# 2. Buat proyek sekaligus owner dan anggota awal (satu transaksi)
 curl -X POST http://localhost:3001/projects \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Website Redesign\",\"description\":\"Redesign website\"}"
+  -d "{\"name\":\"Website Redesign\",\"description\":\"Redesign website\",\"ownerId\":\"MEMBER_ID\",\"members\":[]}"
 
-# 3. Tambahkan anggota ke proyek
+# 3. Tambahkan anggota lain setelah proyek dibuat (opsional)
 curl -X POST http://localhost:3001/projects/PROJECT_ID/members \
   -H "Content-Type: application/json" \
-  -d "{\"memberId\":\"MEMBER_ID\",\"role\":\"MEMBER\"}"
+  -d "{\"memberId\":\"MEMBER_ID_2\",\"role\":\"MEMBER\"}"
 
 # 4. Buat tugas
 curl -X POST http://localhost:3001/projects/PROJECT_ID/tasks \
@@ -272,7 +283,9 @@ curl -X POST http://localhost:3001/projects/PROJECT_ID/files \
 - Resource tidak ditemukan → `404 Not Found`.
 - Email anggota duplikat → `409 Conflict`.
 - Anggota yang sama ditambahkan dua kali ke proyek → `409 Conflict`.
-- `assigneeId`, `authorId`, `uploadedById`, dan `memberId` harus merujuk anggota yang ada.
+- `assigneeId`, `authorId`, `uploadedById`, `memberId`, `ownerId`, dan `members[].memberId` harus merujuk anggota yang ada.
+- `POST /projects` dengan `memberId` duplikat atau `ownerId` yang juga ada di `members` → `400 Bad Request`.
+- Jika penyimpanan proyek atau anggota awal gagal, transaksi di-rollback sehingga tidak ada proyek setengah jadi.
 - Menghapus proyek akan menghapus keanggotaan, tugas, komentar, dan metadata file terkait.
 - Menghapus anggota akan menghapus keanggotaan proyeknya; tugas menjadi tanpa assignee; komentar dan metadata file tetap ada dengan relasi anggota `null`.
 
